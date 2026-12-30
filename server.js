@@ -2,10 +2,12 @@ const express = require('express');
 const supabase = require('./supabaseClient');
 const app = express();
 
+// Front door
 app.get('/', (req, res) => {
   res.send('Hello! My Lost and Found server is awake.');
 });
 
+// All items, with optional filters: /items?type=lost&category=bottle
 app.get('/items', async (req, res) => {
   const { type, category } = req.query;
 
@@ -21,6 +23,31 @@ app.get('/items', async (req, res) => {
 
   if (error) {
     return res.status(500).json({ error: error.message });
+  }
+
+  res.json(data);
+});
+
+// One item by its number: /items/1
+app.get('/items/:id', async (req, res) => {
+  const id = Number(req.params.id);
+
+  if (!Number.isInteger(id)) {
+    return res.status(400).json({ error: 'id must be a number' });
+  }
+
+  const { data, error } = await supabase
+    .from('items')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (error) {
+    return res.status(500).json({ error: error.message });
+  }
+
+  if (!data) {
+    return res.status(404).json({ error: 'item not found' });
   }
 
   res.json(data);
