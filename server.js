@@ -1,6 +1,36 @@
 const express = require('express');
+const { createClient } = require('@supabase/supabase-js');
 const supabase = require('./supabaseClient');
 const app = express();
+
+// Lets the kitchen read the notes people send
+app.use(express.json());
+
+// A pantry helper that carries the person's own ticket
+function clientFor(token) {
+  return createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY, {
+    global: { headers: { Authorization: `Bearer ${token}` } }
+  });
+}
+
+// The guard at the door: checks the login ticket
+async function requireLogin(req, res, next) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+
+  if (!token) {
+    return res.status(401).json({ error: 'please log in first' });
+  }
+
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data.user) {
+    return res.status(401).json({ error: 'login ticket is not valid' });
+  }
+
+  req.user = data.user;
+  req.db = clientFor(token);
+  next();
+}
 
 // Front door
 app.get('/', (req, res) => {
@@ -51,6 +81,31 @@ app.get('/items/:id', async (req, res) => {
   }
 
   res.json(data);
+});
+
+// Add a new item (logged-in people only)
+app.post('/items', requireLogin, async (req, res) => {
+  const { type, title, category, location, event_date } = req.body || {};
+
+  if (type !== 'lost' && type !== 'found') {
+    return res.status(400).json({ error: 'type must be lost or found' });
+  }
+
+  if (!title || !category || !location || !event_date) {
+    return res.status(400).json({ error: 'title, category, location and event_date are needed' });
+  }
+
+  const { data, error } = await req.db
+    .from('items')
+    .insert({ user_id: req.user.id, type, title, category, location, event_date })
+    .select()
+    .single();
+
+  if (error) {
+    return res.status(500).json({ error: error.message });
+  }
+
+  res.status(201).json(data);
 });
 
 app.listen(3000, () => {
