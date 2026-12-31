@@ -3,7 +3,6 @@ const { createClient } = require('@supabase/supabase-js');
 const supabase = require('./supabaseClient');
 const app = express();
 
-// Lets the kitchen read the notes people send
 app.use(express.json());
 
 // A pantry helper that carries the person's own ticket
@@ -106,6 +105,38 @@ app.post('/items', requireLogin, async (req, res) => {
   }
 
   res.status(201).json(data);
+});
+
+// Change an item's status (only its owner can)
+app.patch('/items/:id/status', requireLogin, async (req, res) => {
+  const id = Number(req.params.id);
+  const { status } = req.body || {};
+  const allowed = ['open', 'matched', 'claimed', 'returned'];
+
+  if (!Number.isInteger(id)) {
+    return res.status(400).json({ error: 'id must be a number' });
+  }
+
+  if (!allowed.includes(status)) {
+    return res.status(400).json({ error: 'status must be open, matched, claimed or returned' });
+  }
+
+  const { data, error } = await req.db
+    .from('items')
+    .update({ status })
+    .eq('id', id)
+    .select()
+    .maybeSingle();
+
+  if (error) {
+    return res.status(500).json({ error: error.message });
+  }
+
+  if (!data) {
+    return res.status(404).json({ error: 'item not found, or it is not yours' });
+  }
+
+  res.json(data);
 });
 
 app.listen(3000, () => {
