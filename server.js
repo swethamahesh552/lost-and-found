@@ -84,7 +84,7 @@ app.get('/items/:id', async (req, res) => {
 
 // Add a new item (logged-in people only)
 app.post('/items', requireLogin, async (req, res) => {
-  const { type, title, category, location, event_date } = req.body || {};
+  const { type, title, category, location, event_date, verification_question } = req.body || {};
 
   if (type !== 'lost' && type !== 'found') {
     return res.status(400).json({ error: 'type must be lost or found' });
@@ -96,7 +96,15 @@ app.post('/items', requireLogin, async (req, res) => {
 
   const { data, error } = await req.db
     .from('items')
-    .insert({ user_id: req.user.id, type, title, category, location, event_date })
+    .insert({
+      user_id: req.user.id,
+      type,
+      title,
+      category,
+      location,
+      event_date,
+      verification_question: verification_question || null
+    })
     .select()
     .single();
 
@@ -134,6 +142,91 @@ app.patch('/items/:id/status', requireLogin, async (req, res) => {
 
   if (!data) {
     return res.status(404).json({ error: 'item not found, or it is not yours' });
+  }
+
+  res.json(data);
+});
+
+// Say "that's mine!" (logged-in people only)
+app.post('/items/:id/claims', requireLogin, async (req, res) => {
+  const id = Number(req.params.id);
+  const { answer } = req.body || {};
+
+  if (!Number.isInteger(id)) {
+    return res.status(400).json({ error: 'id must be a number' });
+  }
+
+  if (!answer || !String(answer).trim()) {
+    return res.status(400).json({ error: 'please write an answer' });
+  }
+
+  const { data: item, error: itemError } = await supabase
+    .from('items')
+    .select('id, user_id, status')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (itemError) {
+    return res.status(500).json({ error: itemError.message });
+  }
+
+  if (!item) {
+    return res.status(404).json({ error: 'item not found' });
+  }
+
+  if (item.user_id === req.user.id) {
+    return res.status(400).json({ error: 'you cannot claim your own item' });
+  }
+
+  if (item.status === 'returned') {
+    return res.status(400).json({ error: 'this item was already returned' });
+  }
+
+  const { data, error } = await req.db
+    .from('claims')
+    .insert({ item_id: id, claimant_id: req.user.id, answer: String(answer).trim() })
+    .select()
+    .single();
+
+  if (error) {
+    if (error.code === '23505') {
+      return res.status(409).json({ error: 'you already claimed this item' });
+    }
+    return res.status(500).json({ error: error.message });
+  }
+
+  res.status(201).json(data);
+});
+
+// See the claims on an item (the item's owner sees all, a claimer sees only their own)
+app.get('/items/:id/claims', requireLogin, async (req, res) => {
+  const id = Number(req.params.id);
+
+  if (!Number.isInteger(id)) {
+    return res.status(400).json({ error: 'id must be a number' });
+  }
+
+  const { data: item, error: itemError } = await supabase
+    .from('items')
+    .select('id')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (itemError) {
+    return res.status(500).json({ error: itemError.message });
+  }
+
+  if (!item) {
+    return res.status(404).json({ error: 'item not found' });
+  }
+
+  const { data, error } = await req.db
+    .from('claims')
+    .select('*')
+    .eq('item_id', id);
+
+  if (error) {
+    return res.status(500).json({ error: error.message });
   }
 
   res.json(data);
