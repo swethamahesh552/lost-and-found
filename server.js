@@ -5,6 +5,8 @@ const app = express();
 
 app.use(express.json());
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 // A pantry helper that carries the person's own ticket
 function clientFor(token) {
   return createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY, {
@@ -12,7 +14,7 @@ function clientFor(token) {
   });
 }
 
-// The guard at the door: checks the login ticket
+// Guard 1: checks the login ticket
 async function requireLogin(req, res, next) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
@@ -31,9 +33,126 @@ async function requireLogin(req, res, next) {
   next();
 }
 
+// Looks up the logged-in person's own profile
+async function loadProfile(req) {
+  return req.db
+    .from('profiles')
+    .select('id, role, approval_status')
+    .eq('id', req.user.id)
+    .maybeSingle();
+}
+
+// Guard 2: only approved students may continue
+async function requireVerified(req, res, next) {
+  const { data, error } = await loadProfile(req);
+
+  if (error) {
+    return res.status(500).json({ error: error.message });
+  }
+
+  if (!data) {
+    return res.status(403).json({ error: 'please finish sign-up first (no profile yet)' });
+  }
+
+  if (data.approval_status !== 'approved') {
+    return res.status(403).json({ error: 'your account is waiting for approval' });
+  }
+
+  req.profile = data;
+  next();
+}
+
+// Guard 3: only the security desk (admin) may continue
+async function requireAdmin(req, res, next) {
+  const { data, error } = await loadProfile(req);
+
+  if (error) {
+    return res.status(500).json({ error: error.message });
+  }
+
+  if (!data || data.role !== 'admin' || data.approval_status !== 'approved') {
+    return res.status(403).json({ error: 'admins only' });
+  }
+
+  req.profile = data;
+  next();
+}
+
 // Front door
 app.get('/', (req, res) => {
   res.send('Hello! My Lost and Found server is awake.');
+});
+
+// My own profile
+app.get('/me', requireLogin, async (req, res) => {
+  const { data, error } = await req.db
+    .from('profiles')
+    .select('*')
+    .eq('id', req.user.id)
+    .maybeSingle();
+
+  if (error) {
+    return res.status(500).json({ error: error.message });
+  }
+
+  if (!data) {
+    return res.status(404).json({ error: 'no profile yet' });
+  }
+
+  res.json(data);
+});
+
+// Admin: list students by status (default: pending)
+app.get('/admin/students', requireLogin, requireAdmin, async (req, res) => {
+  const status = req.query.status || 'pending';
+
+  if (!['pending', 'approved', 'rejected'].includes(status)) {
+    return res.status(400).json({ error: 'status must be pending, approved or rejected' });
+  }
+
+  const { data, error } = await req.db
+    .from('profiles')
+    .select('id, full_name, department, register_number, approval_status')
+    .eq('role', 'student')
+    .eq('approval_status', status);
+
+  if (error) {
+    return res.status(500).json({ error: error.message });
+  }
+
+  res.json(data);
+});
+
+// Admin: approve or reject a student
+app.patch('/admin/students/:id', requireLogin, requireAdmin, async (req, res) => {
+  const id = req.params.id;
+  const { status } = req.body || {};
+
+  if (!UUID.test(id)) {
+    return res.status(400).json({ error: 'id must be a student id' });
+  }
+
+  if (status !== 'approved' && status !== 'rejected') {
+    return res.status(400).json({ error: 'status must be approved or rejected' });
+  }
+
+  const { data, error } = await req.db
+    .from('profiles')
+    .update({ approval_status: status })
+    .eq('id', id)
+    .eq('role', 'student')
+    .select('id, full_name, register_number, approval_status')
+    .maybeSingle();
+
+  if (error) {
+    return res.status(500).json({ error: error.message });
+  }
+
+  if (!data) {
+    return res.status(404).json({ error: 'student not found' });
+  }
+
+  res.json(data);
 });
 
 // All items, with optional filters: /items?type=lost&category=bottle
@@ -82,8 +201,8 @@ app.get('/items/:id', async (req, res) => {
   res.json(data);
 });
 
-// Add a new item (logged-in people only)
-app.post('/items', requireLogin, async (req, res) => {
+// Add a new item (approved students only)
+app.post('/items', requireLogin, requireVerified, async (req, res) => {
   const { type, title, category, location, event_date, verification_question } = req.body || {};
 
   if (type !== 'lost' && type !== 'found') {
@@ -115,8 +234,8 @@ app.post('/items', requireLogin, async (req, res) => {
   res.status(201).json(data);
 });
 
-// Change an item's status (only its owner can)
-app.patch('/items/:id/status', requireLogin, async (req, res) => {
+// Change an item's status (approved owner only)
+app.patch('/items/:id/status', requireLogin, requireVerified, async (req, res) => {
   const id = Number(req.params.id);
   const { status } = req.body || {};
   const allowed = ['open', 'matched', 'claimed', 'returned'];
@@ -147,8 +266,8 @@ app.patch('/items/:id/status', requireLogin, async (req, res) => {
   res.json(data);
 });
 
-// Say "that's mine!" (logged-in people only)
-app.post('/items/:id/claims', requireLogin, async (req, res) => {
+// Say "that's mine!" (approved students only)
+app.post('/items/:id/claims', requireLogin, requireVerified, async (req, res) => {
   const id = Number(req.params.id);
   const { answer } = req.body || {};
 
@@ -232,8 +351,8 @@ app.get('/items/:id/claims', requireLogin, async (req, res) => {
   res.json(data);
 });
 
-// The item's owner says yes or no to a claim
-app.patch('/claims/:id', requireLogin, async (req, res) => {
+// The item's owner says yes or no to a claim (approved students only)
+app.patch('/claims/:id', requireLogin, requireVerified, async (req, res) => {
   const id = Number(req.params.id);
   const { status } = req.body || {};
 
