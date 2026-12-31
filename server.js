@@ -232,6 +232,75 @@ app.get('/items/:id/claims', requireLogin, async (req, res) => {
   res.json(data);
 });
 
+// The item's owner says yes or no to a claim
+app.patch('/claims/:id', requireLogin, async (req, res) => {
+  const id = Number(req.params.id);
+  const { status } = req.body || {};
+
+  if (!Number.isInteger(id)) {
+    return res.status(400).json({ error: 'id must be a number' });
+  }
+
+  if (status !== 'approved' && status !== 'rejected') {
+    return res.status(400).json({ error: 'status must be approved or rejected' });
+  }
+
+  const { data: claim, error: claimError } = await req.db
+    .from('claims')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (claimError) {
+    return res.status(500).json({ error: claimError.message });
+  }
+
+  if (!claim) {
+    return res.status(404).json({ error: 'claim not found' });
+  }
+
+  const { data: item, error: itemError } = await supabase
+    .from('items')
+    .select('id, user_id')
+    .eq('id', claim.item_id)
+    .maybeSingle();
+
+  if (itemError) {
+    return res.status(500).json({ error: itemError.message });
+  }
+
+  if (!item || item.user_id !== req.user.id) {
+    return res.status(403).json({ error: 'only the item owner can decide' });
+  }
+
+  if (claim.status !== 'pending') {
+    return res.status(409).json({ error: 'this claim was already decided' });
+  }
+
+  const { data: updated, error: updateError } = await req.db
+    .from('claims')
+    .update({ status })
+    .eq('id', id)
+    .select()
+    .single();
+
+  if (updateError) {
+    return res.status(500).json({ error: updateError.message });
+  }
+
+  if (status === 'approved') {
+    await req.db.from('items').update({ status: 'claimed' }).eq('id', item.id);
+    await req.db
+      .from('claims')
+      .update({ status: 'rejected' })
+      .eq('item_id', item.id)
+      .eq('status', 'pending')
+      .neq('id', id);
+  }
+
+  res.json(updated);
+});
+
 app.listen(3000, () => {
   console.log('Server running at http://localhost:3000');
 });
