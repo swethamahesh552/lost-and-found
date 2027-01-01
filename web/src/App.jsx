@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Routes, Route, Navigate, Link } from 'react-router-dom'
 import { supabase } from './supabase'
+import ItemCard from './ItemCard'
 
 const API = 'http://localhost:3000'
 
@@ -365,7 +366,8 @@ function HomePage({ session, profile, onProfileSaved }) {
     setError('')
     const url = filter === 'all' ? `${API}/items` : `${API}/items?type=${filter}`
 
-    fetch(url)
+    freshToken()
+      .then((token) => fetch(url, { headers: { Authorization: `Bearer ${token}` } })) 
       .then(async (res) => {
         const data = await res.json()
         if (!res.ok) throw new Error(data.error || 'Something went wrong')
@@ -468,6 +470,9 @@ function HomePage({ session, profile, onProfileSaved }) {
       {!loading && !error && items.length === 0 && <p>No items here yet.</p>}
 
       {items.map((item) => (
+        <ItemCard key={item.id} item={item} session={session} profile={profile} onChanged={() => setReload((n) => n + 1)} />
+      ))}
+      {[].map((item) => (
         <div key={item.id} style={card}>
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
             <strong>{item.title}</strong>

@@ -158,7 +158,7 @@ app.patch('/admin/students/:id', requireLogin, requireAdmin, async (req, res) =>
 });
 
 // All items, with optional filters: /items?type=lost&category=bottle
-app.get('/items', async (req, res) => {
+app.get('/items', requireLogin, async (req, res) => {
   const { type, category } = req.query;
 
   if (type && type !== 'lost' && type !== 'found') {
@@ -179,7 +179,7 @@ app.get('/items', async (req, res) => {
 });
 
 // One item by its number: /items/1
-app.get('/items/:id', async (req, res) => {
+app.get('/items/:id', requireLogin, async (req, res) => {
   const id = Number(req.params.id);
 
   if (!Number.isInteger(id)) {
