@@ -30,6 +30,22 @@ const primaryButton = {
   color: 'white',
 }
 
+const CATEGORIES = ['wallet', 'phone', 'bottle', 'ID card', 'keys', 'bag', 'umbrella', 'notebook', 'other']
+
+function today() {
+  return new Date().toISOString().slice(0, 10)
+}
+
+// Always use the newest ticket
+async function freshToken() {
+  const { data } = await supabase.auth.getSession()
+  return data.session ? data.session.access_token : null
+}
+
+function friendly(message) {
+  return message === 'Failed to fetch' ? 'Could not reach the kitchen. Is the server open?' : message
+}
+
 function Loading() {
   return <p style={{ textAlign: 'center', marginTop: 60 }}>Loading...</p>
 }
@@ -214,12 +230,135 @@ function CompleteProfile({ session, onSaved }) {
   )
 }
 
+// ---------- Report an item ----------
+function ReportForm({ onPosted }) {
+  const [type, setType] = useState('lost')
+  const [title, setTitle] = useState('')
+  const [category, setCategory] = useState('wallet')
+  const [location, setLocation] = useState('')
+  const [date, setDate] = useState(today())
+  const [question, setQuestion] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function submit() {
+    setError('')
+    setNotice('')
+
+    if (!title.trim()) return setError('Please type the item name')
+    if (!location.trim()) return setError('Please type where it was')
+    if (!date) return setError('Please pick a date')
+
+    setBusy(true)
+    try {
+      const token = await freshToken()
+      if (!token) {
+        setError('Your sign-in ended. Please sign in again.')
+        setBusy(false)
+        return
+      }
+
+      const res = await fetch(`${API}/items`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          type,
+          title: title.trim(),
+          category,
+          location: location.trim(),
+          event_date: date,
+          verification_question: type === 'found' && question.trim() ? question.trim() : undefined,
+        }),
+      })
+      const data = await res.json()
+
+      if (!res.ok) {
+        setError(data.error || 'Something went wrong')
+      } else {
+        setNotice('Your item was added.')
+        setTitle('')
+        setLocation('')
+        setQuestion('')
+        setDate(today())
+        onPosted()
+      }
+    } catch {
+      setError('Could not reach the kitchen. Is the server open?')
+    }
+    setBusy(false)
+  }
+
+  return (
+    <div style={card}>
+      <strong>Report an item</strong>
+
+      <div style={{ display: 'flex', gap: 8, margin: '8px 0' }}>
+        {[
+          ['lost', 'I lost something'],
+          ['found', 'I found something'],
+        ].map(([value, label]) => (
+          <button
+            key={value}
+            onClick={() => setType(value)}
+            style={{
+              flex: 1,
+              padding: 8,
+              borderRadius: 6,
+              border: '1px solid #cbd5e1',
+              cursor: 'pointer',
+              background: type === value ? '#0f766e' : 'white',
+              color: type === value ? 'white' : '#1f2937',
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <input style={input} placeholder="Item name, like Black wallet" value={title} onChange={(e) => setTitle(e.target.value)} />
+
+      <select style={input} value={category} onChange={(e) => setCategory(e.target.value)}>
+        {CATEGORIES.map((c) => (
+          <option key={c} value={c}>
+            {c}
+          </option>
+        ))}
+      </select>
+
+      <input style={input} placeholder="Where, like Library" value={location} onChange={(e) => setLocation(e.target.value)} />
+
+      <input style={input} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+
+      {type === 'found' && (
+        <input
+          style={input}
+          placeholder="Secret question only the owner can answer (optional)"
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+        />
+      )}
+
+      {error && <p style={{ color: '#b91c1c', margin: '0 0 8px' }}>{error}</p>}
+      {notice && <p style={{ color: '#166534', margin: '0 0 8px' }}>{notice}</p>}
+
+      <button style={primaryButton} onClick={submit} disabled={busy}>
+        {busy ? 'Adding...' : 'Add item'}
+      </button>
+    </div>
+  )
+}
+
 // ---------- Home page (only after sign in) ----------
 function HomePage({ session, profile, onProfileSaved }) {
   const [items, setItems] = useState([])
   const [filter, setFilter] = useState('all')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [reload, setReload] = useState(0)
 
   useEffect(() => {
     setLoading(true)
@@ -234,7 +373,10 @@ function HomePage({ session, profile, onProfileSaved }) {
       })
       .catch(() => setError('Could not reach the kitchen. Is the server open?'))
       .finally(() => setLoading(false))
-  }, [filter])
+  }, [filter, reload])
+
+  const isAdmin = profile && profile !== 'none' && profile.role === 'admin'
+  const canPost = profile && profile !== 'none' && (isAdmin || profile.approval_status === 'approved')
 
   let badge = 'Loading your profile...'
   let badgeBg = '#e2e8f0'
@@ -243,7 +385,7 @@ function HomePage({ session, profile, onProfileSaved }) {
   if (profile === 'none') {
     badge = 'Details missing'
   } else if (profile) {
-    if (profile.role === 'admin') {
+    if (isAdmin) {
       badge = 'Admin'
       badgeBg = '#dbeafe'
       badgeColor = '#1e40af'
@@ -266,9 +408,16 @@ function HomePage({ session, profile, onProfileSaved }) {
     <div style={{ maxWidth: 640, margin: '0 auto', padding: 16 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
         <h1 style={{ fontSize: 22, margin: 0 }}>Campus lost and found</h1>
-        <button onClick={() => supabase.auth.signOut()} style={{ ...primaryButton, background: '#64748b' }}>
-          Sign out
-        </button>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {isAdmin && (
+            <Link to="/admin" style={{ ...primaryButton, textDecoration: 'none', background: '#1e40af' }}>
+              Admin
+            </Link>
+          )}
+          <button onClick={() => supabase.auth.signOut()} style={{ ...primaryButton, background: '#64748b' }}>
+            Sign out
+          </button>
+        </div>
       </div>
 
       <div style={card}>
@@ -279,14 +428,21 @@ function HomePage({ session, profile, onProfileSaved }) {
         <span style={{ fontSize: 12, padding: '2px 8px', borderRadius: 8, background: badgeBg, color: badgeColor }}>
           {badge}
         </span>
-        {profile && profile !== 'none' && profile.approval_status === 'pending' && profile.role !== 'admin' && (
-          <p style={{ fontSize: 13, color: '#92400e', margin: '8px 0 0' }}>
-            You can look at items now. Posting and claiming open after the security desk approves you.
-          </p>
-        )}
       </div>
 
       {profile === 'none' && <CompleteProfile session={session} onSaved={onProfileSaved} />}
+
+      {canPost && <ReportForm onPosted={() => setReload((n) => n + 1)} />}
+
+      {profile && profile !== 'none' && !canPost && (
+        <div style={{ ...card, background: '#fffbeb' }}>
+          <p style={{ fontSize: 14, color: '#92400e', margin: 0 }}>
+            {profile.approval_status === 'rejected'
+              ? 'The security desk did not approve this account, so you cannot report items. Please talk to the security desk.'
+              : 'You can look at items now. Reporting an item opens after the security desk approves you.'}
+          </p>
+        </div>
+      )}
 
       <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
         {['all', 'lost', 'found'].map((f) => (
@@ -328,7 +484,144 @@ function HomePage({ session, profile, onProfileSaved }) {
             </span>
           </div>
           <div style={{ fontSize: 14, color: '#475569', marginTop: 4 }}>
-            {item.location} · {item.event_date} · {item.status}
+            {item.category} · {item.location} · {item.event_date} · {item.status}
+          </div>
+          {item.type === 'found' && item.verification_question && (
+            <div style={{ fontSize: 13, color: '#64748b', marginTop: 4 }}>
+              Question for the owner: {item.verification_question}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+// ---------- Admin page: the security desk ----------
+function AdminPage() {
+  const [status, setStatus] = useState('pending')
+  const [students, setStudents] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [reload, setReload] = useState(0)
+  const [busyId, setBusyId] = useState(null)
+
+  useEffect(() => {
+    let cancelled = false
+
+    async function load() {
+      setLoading(true)
+      setError('')
+      try {
+        const token = await freshToken()
+        if (!token) throw new Error('Your sign-in ended. Please sign in again.')
+
+        const res = await fetch(`${API}/admin/students?status=${status}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        const data = await res.json()
+        if (!res.ok) throw new Error(data.error || 'Something went wrong')
+        if (!cancelled) setStudents(data)
+      } catch (e) {
+        if (!cancelled) setError(friendly(e.message))
+      }
+      if (!cancelled) setLoading(false)
+    }
+
+    load()
+    return () => {
+      cancelled = true
+    }
+  }, [status, reload])
+
+  async function decide(id, newStatus) {
+    setBusyId(id)
+    setError('')
+    try {
+      const token = await freshToken()
+      if (!token) throw new Error('Your sign-in ended. Please sign in again.')
+
+      const res = await fetch(`${API}/admin/students/${id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ status: newStatus }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Something went wrong')
+      setReload((n) => n + 1)
+    } catch (e) {
+      setError(friendly(e.message))
+    }
+    setBusyId(null)
+  }
+
+  const tabs = [
+    ['pending', 'Waiting'],
+    ['approved', 'Approved'],
+    ['rejected', 'Rejected'],
+  ]
+
+  return (
+    <div style={{ maxWidth: 640, margin: '0 auto', padding: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+        <h1 style={{ fontSize: 22, margin: 0 }}>Security desk</h1>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <Link to="/" style={{ ...primaryButton, textDecoration: 'none' }}>
+            Back to home
+          </Link>
+          <button onClick={() => supabase.auth.signOut()} style={{ ...primaryButton, background: '#64748b' }}>
+            Sign out
+          </button>
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+        {tabs.map(([value, label]) => (
+          <button
+            key={value}
+            onClick={() => setStatus(value)}
+            style={{
+              padding: '6px 14px',
+              borderRadius: 16,
+              border: '1px solid #cbd5e1',
+              cursor: 'pointer',
+              background: status === value ? '#0f766e' : 'white',
+              color: status === value ? 'white' : '#1f2937',
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {loading && <p>Loading...</p>}
+      {error && <p style={{ color: '#b91c1c' }}>{error}</p>}
+      {!loading && !error && students.length === 0 && <p>No students here.</p>}
+
+      {students.map((s) => (
+        <div key={s.id} style={card}>
+          <strong>{s.full_name}</strong>
+          <div style={{ fontSize: 14, color: '#475569', marginTop: 4 }}>
+            {s.register_number} · {s.department}
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+            {s.approval_status !== 'approved' && (
+              <button style={primaryButton} disabled={busyId === s.id} onClick={() => decide(s.id, 'approved')}>
+                Approve
+              </button>
+            )}
+            {s.approval_status !== 'rejected' && (
+              <button
+                style={{ ...primaryButton, background: '#b91c1c' }}
+                disabled={busyId === s.id}
+                onClick={() => decide(s.id, 'rejected')}
+              >
+                Reject
+              </button>
+            )}
           </div>
         </div>
       ))}
@@ -393,6 +686,22 @@ export default function App() {
             <Navigate to="/" replace />
           ) : (
             <SignUpPage onSaved={loadProfile} setSigningUp={setSigningUp} />
+          )
+        }
+      />
+      <Route
+        path="/admin"
+        element={
+          session === undefined ? (
+            <Loading />
+          ) : !session ? (
+            <Navigate to="/login" replace />
+          ) : profile === null ? (
+            <Loading />
+          ) : profile !== 'none' && profile.role === 'admin' ? (
+            <AdminPage />
+          ) : (
+            <Navigate to="/" replace />
           )
         }
       />
